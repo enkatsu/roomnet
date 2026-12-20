@@ -1,0 +1,93 @@
+<!doctype html>
+<!--
+ページの見た目の方針
+・フォントも色も指定しない（ブラウザの素の見た目）。文字は全部黒で、説明文は置かない
+・時系列は、行と行のあいだの空きを経過時間に比例させる（対数）。ページが届く「一瞬」の中身が伸びて見える
+・行の書き出し位置を役割ごとにずらす（ap → dns → server）。出来事が機体から機体へ渡っていくのが見える
+・新しい行は、基板のLEDと同じ青で一瞬光る
+端末のIPアドレスの欄は、server が閲覧者のIPに置き換える（src/server/main.cpp の handleRoot）
+-->
+<html lang="ja"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>server.room</title>
+<style>
+body{margin:1.2em;max-width:40em}
+#head{margin:1.5em 0 .6em}
+#head,#log li{display:grid;grid-template-columns:4.5em 1fr;column-gap:.8em}
+#head span{grid-column:1/-1}
+#log{list-style:none;margin:0;padding:0}
+#log time{text-align:right;font-variant-numeric:tabular-nums}
+#log .x{padding-left:var(--lane,0);min-width:0;overflow-wrap:break-word}
+#log li.dns{--lane:1.5em}
+#log li.server{--lane:3em}
+@keyframes lit{from{background:#1f4fff;color:#fff}to{background:transparent}}
+#log li.lit{animation:lit .8s ease-out}
+@media (prefers-reduced-motion:reduce){#log li.lit{animation:none}}
+</style>
+<body>
+<h1>server.room</h1>
+<p>端末のIPアドレス: %ME%<br>
+サーバのIPアドレス: 192.168.10.10</p>
+<p id="err" hidden></p>
+<div id="head"><span>server 起動からの秒数</span></div>
+<ol id="log"></ol>
+<script>
+const LANES = ['ap', 'dns', 'server'];
+const list = document.getElementById('log');
+const err = document.getElementById('err');
+let next = 0;
+let lastMs = null;
+let loaded = false;
+
+// 経過時間 → 行間（px）。5ms でほぼ詰まり、1秒で約50px、それ以上はゆっくり伸びて120pxで止まる
+function gap(dt) {
+  return Math.min(120, 2 + 22 * Math.log10(1 + Math.max(0, dt) / 10));
+}
+
+// ドメイン名はドットの直後でだけ折り返す（connectivitycheck.gstatic.c / om のように切れないように）。
+// IPアドレス（数字だけ）は折り返さない
+function appendBreakable(el, text) {
+  text.split(/(\s+)/).forEach(tok => {
+    if (!/[a-z]/i.test(tok) || !tok.includes('.')) { el.append(tok); return; }
+    tok.split('.').forEach((part, i, all) => {
+      el.append(part + (i < all.length - 1 ? '.' : ''));
+      if (i < all.length - 1) el.append(document.createElement('wbr'));
+    });
+  });
+}
+
+function add(e) {
+  const li = document.createElement('li');
+  if (LANES.includes(e.role)) li.classList.add(e.role);
+  if (loaded) li.classList.add('lit');
+  if (lastMs !== null) li.style.marginBottom = gap(e.ms - lastMs) + 'px';
+  lastMs = e.ms;
+
+  const t = document.createElement('time');
+  t.textContent = (e.ms / 1000).toFixed(3);
+  const x = document.createElement('span');
+  x.className = 'x';
+  appendBreakable(x, e.role + ' ' + e.text);
+  li.append(t, x);
+  list.prepend(li);
+  while (list.children.length > 200) list.lastChild.remove();
+}
+
+async function poll() {
+  try {
+    const res = await fetch('/api/log?since=' + next, {cache: 'no-store'});
+    const j = await res.json();
+    if (j.next < next) { list.textContent = ''; lastMs = null; }  // server が再起動して連番が戻った
+    for (const e of j.events) add(e);
+    next = j.next;
+    loaded = true;
+    err.hidden = true;
+  } catch (e) {
+    err.textContent = 'server から返事がない';
+    err.hidden = false;
+  }
+  setTimeout(poll, 500);
+}
+poll();
+</script>
+</html>
